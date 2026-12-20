@@ -29,6 +29,8 @@ jobs:
           bc172ce9270bd6fcd6d5335a83ff9d3c7ba0d13ec624cfdfa1b5aa06901dc453 pool/main/n/ninja-build/ninja-build_1.12.1-1_amd64.deb
           5fec8035002e0c745b64d1c5b3e1dc42790d1a77574315b976cf3e4aab9ddc0a pool/main/libu/libuv1/libuv1t64_1.50.0-2_amd64.deb
           9bf56d7d8ce3e7680a0dd8e3cfe8acdf50e0aa3b98b0a907cf744a4d1711af72 pool/main/r/rhash/librhash1_1.4.5-1_amd64.deb
+          12e06195a899e8db371803ed70111fc7302573d3ed84e967d3d48ef2d543ace8 pool/main/liba/libarchive/libarchive13t64_3.7.4-4+deb13u1_amd64.deb
+          fd0b75839fe7b1a08df49e4203b1fb042df4f7d982db8d91c1fd7bdbcd4b1460 pool/main/libj/libjsoncpp/libjsoncpp26_1.9.6-3_amd64.deb
           PINS
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
             --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=256m --user 65534:65534 \
@@ -41,6 +43,7 @@ jobs:
               for pkg in procps libarchive13t64 libc6 libcurl4t64 libexpat1 libgcc-s1 libjsoncpp26 libstdc++6 zlib1g; do
                 dpkg-query -W "$pkg" || printf "missing %s\n" "$pkg"
               done
+              ldd "$(command -v cmake)"
               cmake --version
               ninja --version
               cd /tmp/src
