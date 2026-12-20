@@ -1,0 +1,88 @@
+name: Offline runner capability probe
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/offline-probe.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      IMAGE: docker.io/library/python@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+    steps:
+      - name: Check isolation and enforced memory
+        shell: bash
+        run: |
+          set -euo pipefail
+          network="probe-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          peer="$network-peer"
+          oom="$network-oom"
+          fixtures="$(mktemp -d)"
+          cleanup() {
+            docker rm -f "$peer" "$oom" >/dev/null 2>&1 || true
+            docker network rm "$network" >/dev/null 2>&1 || true
+            rm -rf -- "$fixtures"
+          }
+          trap cleanup EXIT
+          test "$(docker info --format '{{.CgroupVersion}}')" = 2
+          docker pull "$IMAGE" >/dev/null
+          printf 'test-allowed\n' > "$fixtures/allowed"
+          printf 'test-unrelated\n' > "$fixtures/unrelated"
+          docker network create --internal "$network" >/dev/null
+          docker run -d --name "$peer" --network "$network" "$IMAGE" python -m http.server 8078 --bind 0.0.0.0 >/dev/null
+          ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$peer")"
+          test -n "$ip"
+          probe="$(cat <<'PY'
+          import os
+          import pathlib
+          import socket
+          import sys
+          import time
+
+          isolated = sys.argv[2] == "isolated"
+          assert pathlib.Path("/allowed").read_text().strip() == "test-allowed"
+          assert os.path.exists("/unrelated") != isolated
+          for trial in range(8 if not isolated else 1):
+              try:
+                  with socket.create_connection((sys.argv[1], 8078), timeout=0.5):
+                      connected = True
+                  break
+              except OSError:
+                  connected = False
+                  if not isolated:
+                      time.sleep(0.5)
+          assert connected != isolated
+          if isolated:
+              assert {name for _, name in socket.if_nameindex()} == {"lo"}
+              assert pathlib.Path("/sys/fs/cgroup/memory.max").read_text().strip() == "805306368"
+              assert pathlib.Path("/sys/fs/cgroup/memory.swap.max").read_text().strip() == "0"
+          PY
+          )"
+          docker run --rm --network "$network" -v "$fixtures/allowed:/allowed:ro" -v "$fixtures/unrelated:/unrelated:ro" "$IMAGE" python -c "$probe" "$ip" positive
+          docker run --rm --network none --memory 768m --memory-swap 768m --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 32 -v "$fixtures/allowed:/allowed:ro" "$IMAGE" python -c "$probe" "$ip" isolated
+          echo 'Sandbox positive and negative controls passed.'
+          pressure="$(cat <<'PY'
+          import subprocess
+          import sys
+          child = """
+          import time
+          a = bytearray(400 * 1024 * 1024)
+          for i in range(0, len(a), 4096):
+              a[i] = 1
+          time.sleep(5)
+          """
+          children = [subprocess.Popen([sys.executable, "-c", child]) for _ in range(2)]
+          results = [c.wait() for c in children]
+          sys.exit(1 if any(results) else 0)
+          PY
+          )"
+          timeout 40s docker run --rm --network none --memory 1024m --memory-swap 1024m "$IMAGE" python -c "$pressure"
+          set +e
+          timeout 40s docker run --name "$oom" --network none --memory 768m --memory-swap 768m --pids-limit 32 "$IMAGE" python -c "$pressure"
+          status=$?
+          set -e
+          test "$status" -ne 0 && test "$status" -ne 124 && test "$status" -ne 125
+          test "$(docker inspect -f '{{.State.OOMKilled}}' "$oom")" = true
+          echo 'The 768 MiB cap stopped the combined child workload as expected.'
