@@ -18,7 +18,7 @@ jobs:
           id=$(docker image inspect --format '{{.Id}}' "$image")
           test "$id" = 'sha256:19cb58cb84890aba5904110d918126bfed5be047d20a0ac3e2d4f1daf96bd6d2'
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
-            --read-only --tmpfs /tmp:rw,nosuid,nodev,size=32m --user 65534:65534 "$image" bash -euc '
+            --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=32m --user 65534:65534 "$image" bash -euc '
               test "$(uname -m)" = x86_64
               cd /tmp
               python -c "import pathlib, sys, sysconfig; assert sys.version_info[:2] == (3, 12); assert (pathlib.Path(sysconfig.get_path(\"include\")) / \"Python.h\").is_file(); print(sys.version.split()[0])"
@@ -26,5 +26,6 @@ jobs:
               printf "%s\n" "int main() { return 0; }" > smoke.cc
               g++ smoke.cc -o smoke
               ./smoke
+              echo 'offline compiler smoke passed'
               test "$(ls -1 /sys/class/net)" = lo
             '
