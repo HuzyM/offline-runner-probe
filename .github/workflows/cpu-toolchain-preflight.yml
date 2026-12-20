@@ -1,0 +1,30 @@
+name: Pinned CPU toolchain preflight
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/cpu-toolchain-preflight.yml']
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Verify baseline build tools in an offline container
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=docker.io/library/python@sha256:389e902ef17f72e4f0675962b09a07e584f26fab3d15f927926cade9dfcfa6c4
+          docker pull --platform linux/amd64 "$image"
+          id=$(docker image inspect --format '{{.Id}}' "$image")
+          test "$id" = 'sha256:19cb58cb84890aba5904110d918126bfed5be047d20a0ac3e2d4f1daf96bd6d2'
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --read-only --tmpfs /tmp:rw,nosuid,nodev,size=32m --user 65534:65534 "$image" bash -euc '
+              test "$(uname -m)" = x86_64
+              cd /tmp
+              python -c "import pathlib, sys, sysconfig; assert sys.version_info[:2] == (3, 12); assert (pathlib.Path(sysconfig.get_path(\"include\")) / \"Python.h\").is_file(); print(sys.version.split()[0])"
+              for t in gcc g++ ld ar patch dpkg-deb git; do command -v "$t"; "$t" --version | sed -n "1p"; done
+              printf "%s\n" "int main() { return 0; }" > smoke.cc
+              g++ smoke.cc -o smoke
+              ./smoke
+              test "$(ls -1 /sys/class/net)" = lo
+            '
