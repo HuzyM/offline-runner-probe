@@ -1,0 +1,52 @@
+name: Offline CMake and Ninja preflight
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/cmake-preflight.yml']
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Stage verified packages and check isolated toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=docker.io/library/python@sha256:389e902ef17f72e4f0675962b09a07e584f26fab3d15f927926cade9dfcfa6c4
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = 'sha256:19cb58cb84890aba5904110d918126bfed5be047d20a0ac3e2d4f1daf96bd6d2'
+          staged=$(mktemp -d)
+          chmod 755 "$staged"
+          trap 'rm -r -- "$staged"' EXIT
+          while read -r sha path; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 40 --max-filesize 20000000 --output "$staged/${path##*/}" "https://deb.debian.org/debian/$path"
+            printf '%s  %s\n' "$sha" "$staged/${path##*/}" | sha256sum -c
+            chmod 444 "$staged/${path##*/}"
+          done <<'PINS'
+          dee2fc94973325240604ffbca677a3f16b462fb6520946bd81be1ecbac770a02 pool/main/c/cmake/cmake_3.31.6-2_amd64.deb
+          d9060145be892f43cd1888024114ceab019c81479d4b0a3383fe14cebe2295cb pool/main/c/cmake/cmake-data_3.31.6-2_all.deb
+          bc172ce9270bd6fcd6d5335a83ff9d3c7ba0d13ec624cfdfa1b5aa06901dc453 pool/main/n/ninja-build/ninja-build_1.12.1-1_amd64.deb
+          5fec8035002e0c745b64d1c5b3e1dc42790d1a77574315b976cf3e4aab9ddc0a pool/main/libu/libuv1/libuv1t64_1.50.0-2_amd64.deb
+          9bf56d7d8ce3e7680a0dd8e3cfe8acdf50e0aa3b98b0a907cf744a4d1711af72 pool/main/r/rhash/librhash1_1.4.5-1_amd64.deb
+          PINS
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=256m --user 65534:65534 \
+            --mount "type=bind,source=$staged,target=/inputs,readonly" "$image" bash -euc '
+              test "$(ls -1 /sys/class/net)" = lo
+              mkdir -p /tmp/tools /tmp/src
+              for deb in /inputs/*.deb; do dpkg-deb -x "$deb" /tmp/tools; done
+              export PATH=/tmp/tools/usr/bin:$PATH
+              export LD_LIBRARY_PATH=/tmp/tools/usr/lib/x86_64-linux-gnu
+              for pkg in procps libarchive13t64 libc6 libcurl4t64 libexpat1 libgcc-s1 libjsoncpp26 libstdc++6 zlib1g; do
+                dpkg-query -W "$pkg" || printf "missing %s\n" "$pkg"
+              done
+              cmake --version
+              ninja --version
+              cd /tmp/src
+              printf "%s\n" "cmake_minimum_required(VERSION 3.28)" "project(Smoke CXX)" "add_executable(smoke smoke.cc)" > CMakeLists.txt
+              printf "%s\n" "int main() { return 0; }" > smoke.cc
+              cmake -S . -B build -G Ninja
+              cmake --build build
+              ./build/smoke
+            '
