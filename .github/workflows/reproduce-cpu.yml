@@ -1,0 +1,167 @@
+name: Reproduce CPU runtime and test offline inference
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/reproduce-cpu.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    steps:
+      - name: Verify inputs, build independently, compare, and run synthetic inference
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=docker.io/library/python@sha256:389e902ef17f72e4f0675962b09a07e584f26fab3d15f927926cade9dfcfa6c4
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = 'sha256:19cb58cb84890aba5904110d918126bfed5be047d20a0ac3e2d4f1daf96bd6d2'
+          ws=$(mktemp -d)
+          trap 'chmod -R u+rwX "$ws"; rm -rf -- "$ws"' EXIT
+          chmod 755 "$ws"
+          mkdir -p "$ws"/{deps/debs,deps/mirror,deps/wheels,fixtures,controls}
+          fetch() {
+            local sha=$1 url=$2 dest=$3
+            mkdir -p "$(dirname "$dest")"
+            curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 --max-filesize 190000000 -o "$dest" "$url"
+            printf '%s  %s\n' "$sha" "$dest" | sha256sum -c --status
+            chmod 444 "$dest"
+          }
+          while read -r hash path; do
+            fetch "$hash" "https://deb.debian.org/debian/$path" "$ws/deps/debs/$(basename "$path")"
+          done <<'DEB_PINS'
+          dee2fc94973325240604ffbca677a3f16b462fb6520946bd81be1ecbac770a02 pool/main/c/cmake/cmake_3.31.6-2_amd64.deb
+          d9060145be892f43cd1888024114ceab019c81479d4b0a3383fe14cebe2295cb pool/main/c/cmake/cmake-data_3.31.6-2_all.deb
+          bc172ce9270bd6fcd6d5335a83ff9d3c7ba0d13ec624cfdfa1b5aa06901dc453 pool/main/n/ninja-build/ninja-build_1.12.1-1_amd64.deb
+          9bf56d7d8ce3e7680a0dd8e3cfe8acdf50e0aa3b98b0a907cf744a4d1711af72 pool/main/r/rhash/librhash1_1.4.5-1_amd64.deb
+          5fec8035002e0c745b64d1c5b3e1dc42790d1a77574315b976cf3e4aab9ddc0a pool/main/libu/libuv1/libuv1t64_1.50.0-2_amd64.deb
+          12e06195a899e8db371803ed70111fc7302573d3ed84e967d3d48ef2d543ace8 pool/main/liba/libarchive/libarchive13t64_3.7.4-4+deb13u1_amd64.deb
+          fd0b75839fe7b1a08df49e4203b1fb042df4f7d982db8d91c1fd7bdbcd4b1460 pool/main/libj/libjsoncpp/libjsoncpp26_1.9.6-3_amd64.deb
+          DEB_PINS
+          while read -r hash url; do
+            fetch "$hash" "$url" "$ws/deps/mirror/$(printf '%s' "$url" | cut -c9-)"
+          done <<'SRC_PINS'
+          b2bdcf6682d8cb53df365bcc5d6c318a22e55821d9978a10fdb61404c026daff https://github.com/abseil/abseil-cpp/archive/refs/tags/20250814.0.zip
+          f4300b96f7a304d4ef9bf6e0fa3ded72159f7f2d0f605bdde3e030a0dba7cf9f https://github.com/HowardHinnant/date/archive/refs/tags/v3.0.1.zip
+          a4539950e437dbd65945d15ccf73308bce459359f0a18b154e2a89964a9ba557 https://github.com/dmlc/dlpack/archive/84d107bf416c6bab9ae68ad285876600d230490d.zip
+          851549d5c28971ba2ed322e764f3c05929235d37187caa252f0019e9755c6b89 https://github.com/eigen-mirror/eigen/archive/bc3b39870ecb690a623a3f49149a358b95c5781d/eigen-bc3b39870ecb690a623a3f49149a358b95c5781d.zip
+          57bd580c0772fd1a726c34ab8bf05325293bc5f9c165060a898afa1feeeb95e1 https://github.com/google/flatbuffers/archive/refs/tags/v23.5.26.zip
+          04022b05d806eb5ff73023c280b68697d12b93e1b7267a0b22a1a39ec7578069 https://github.com/nlohmann/json/archive/refs/tags/v3.11.3.zip
+          c9291d95f5f6e5c561990d06a589b01d89e553d0f366f0ce723dd1788e7a6076 https://github.com/microsoft/GSL/archive/refs/tags/v4.2.1.zip
+          81431bdc44c439a324e02c07ed067f8f556419fd86f2d8b486ff568df6aac899 https://github.com/boostorg/mp11/archive/refs/tags/boost-1.82.0.zip
+          8e1d61e61314c15fcb5a0b2ee512e7113428a47b4e7f0e525e22e9300981f938 https://github.com/onnx/onnx/archive/refs/tags/v1.23.2.zip
+          16498d7dc7967e9b100632138babd4b86b61592beeccdd556f67539d9c231355 https://github.com/protocolbuffers/protobuf/releases/download/v33.6/protobuf-33.6.tar.gz
+          e3754d16ea536bdc968ce1464fa822e198a1217881d31bd9bf3d287fed2bbf4c https://github.com/pybind/pybind11/archive/refs/tags/v3.0.2.zip
+          b93044263ee072e9be3577bda52f48d5a4dd9fcb80091529471c8d2bfe59219d https://github.com/pytorch/cpuinfo/archive/66ee79c038d70dad9f08705b2c9b3e58f6d8f512.zip
+          a835fe55fbdcd8e80f38584ab22d0840662c67f2feb36bd679402da9641dc71e https://github.com/google/re2/archive/refs/tags/2024-07-02.zip
+          3ffbd9a2fdff45da77da3e7269e9aa512ea43bed5c38ce8fd8f3d1068a032c3f https://github.com/dcleblanc/SafeInt/archive/refs/tags/3.0.28.zip
+          SRC_PINS
+          while read -r hash url; do
+            fetch "$hash" "$url" "$ws/deps/wheels/$(basename "$url")"
+          done <<'WHEEL_PINS'
+          0d8163f43acde9a73c2a33605353a4f1bc4798745a8b1d73183b28e5b435ae28 https://files.pythonhosted.org/packages/b6/23/2a1b231b8ff672b4c450dac27164a8b2ca7d9b7144f9c02d2396518352eb/numpy-2.3.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+          376851d22bcf9d650a5c3090bb83e6cf9e895fbf0595369fa4cd43c1f69b5f87 https://files.pythonhosted.org/packages/3a/40/6706b82693715581457c6d5423eaa7faae576bb0526c5738a57085eb4449/tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+          WHEEL_PINS
+          # The wheel digests above identify independently verified publisher-attested bytes.
+          git init -q "$ws/source"
+          rev=fab30a46491a40f5e4c968b80e8a59acbbb91b53
+          git -C "$ws/source" -c fetch.fsckObjects=true fetch --depth=1 --no-recurse-submodules https://github.com/microsoft/onnxruntime.git "$rev"
+          test "$(git -C "$ws/source" rev-parse FETCH_HEAD)" = "$rev"
+          test "$(git -C "$ws/source" rev-parse 'FETCH_HEAD^{tree}')" = 65dbd7f0d881551343749845cb03b616f666e228
+          git -C "$ws/source" archive "$rev" > "$ws/deps/source.tar"
+          chmod 444 "$ws/deps/source.tar"
+          cat > "$ws/deps/build.sh" <<'BUILD'
+          set -euo pipefail
+          test "$(ls -1 /sys/class/net)" = lo
+          export LC_ALL=C TZ=UTC PYTHONHASHSEED=0 SOURCE_DATE_EPOCH=1794550331
+          export HOME=/work/home
+          mkdir -p /work/{tools,src,home,py}
+          for deb in /deps/debs/*.deb; do dpkg-deb -x "$deb" /work/tools; done
+          export PATH=/work/tools/usr/bin:$PATH
+          export LD_LIBRARY_PATH=/work/tools/usr/lib/x86_64-linux-gnu
+          python -m pip --isolated --disable-pip-version-check install --no-index --no-deps --no-compile --target /work/py /deps/wheels/*.whl
+          export PYTHONPATH=/work/py
+          export PYTHONDONTWRITEBYTECODE=1
+          tar -xf /deps/source.tar -C /work/src
+          cmake -S /work/src/cmake -B /work/output -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE=/usr/local/bin/python \
+            -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF \
+            -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER \
+            -Donnxruntime_CMAKE_DEPS_MIRROR_DIR=/deps/mirror \
+            -Donnxruntime_ENABLE_PYTHON=ON -Donnxruntime_ENABLE_DLPACK=ON \
+            -Donnxruntime_MINIMAL_BUILD=OFF -Donnxruntime_BUILD_UNIT_TESTS=OFF \
+            -Donnxruntime_BUILD_BENCHMARKS=OFF -Donnxruntime_USE_TELEMETRY=OFF \
+            -Donnxruntime_USE_VCPKG=OFF -Donnxruntime_ENABLE_TRAINING=OFF
+          cmake --build /work/output --target onnxruntime_pybind11_state --parallel 4
+          cd /work/output
+          test -f onnxruntime/__init__.py
+          compgen -G 'onnxruntime/capi/onnxruntime_pybind11_state*.so' >/dev/null
+          find onnxruntime -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum > /work/runtime-manifest.txt
+          test -s /work/runtime-manifest.txt
+          BUILD
+          printf 'Fictional memo: the moon garden closes at dusk.\n' > "$ws/fixtures/passage.txt"
+          cat > "$ws/fixtures/test.py" <<'PY'
+          import json, pathlib, time
+          started=time.monotonic()
+          import numpy as np
+          import onnxruntime as ort
+          from tokenizers import Tokenizer
+          opts=ort.SessionOptions()
+          opts.intra_op_num_threads=2
+          opts.inter_op_num_threads=1
+          opts.execution_mode=ort.ExecutionMode.ORT_SEQUENTIAL
+          tok=Tokenizer.from_file("/fixtures/tokenizer.json")
+          enc=tok.encode(pathlib.Path("/fixtures/passage.txt").read_text().strip())
+          assert len(enc.ids) <= 64
+          sess=ort.InferenceSession("/fixtures/model.onnx",sess_options=opts,providers=["CPUExecutionProvider"])
+          assert sess.get_providers()==["CPUExecutionProvider"]
+          startup=time.monotonic()-started
+          assert startup <= 10, startup
+          fields={n:np.asarray([v],dtype=np.int64) for n,v in {"input_ids":enc.ids,"attention_mask":enc.attention_mask,"token_type_ids":enc.type_ids}.items()}
+          begin=time.monotonic()
+          hidden=sess.run(None,{i.name:fields[i.name] for i in sess.get_inputs()})[0]
+          elapsed=time.monotonic()-begin
+          assert elapsed <= 2, elapsed
+          assert hidden.shape == (1,len(enc.ids),384), hidden.shape
+          vec=hidden[0,0,:]
+          assert np.isfinite(vec).all() and np.linalg.norm(vec)>0
+          root=pathlib.Path("/sys/fs/cgroup")
+          peak=int((root/"memory.peak").read_text())
+          assert peak <= 805306368, peak
+          print(json.dumps({"embedding_dimensions":len(vec),"tokens":len(enc.ids),"startup_seconds":startup,"inference_seconds":elapsed,"peak_bytes":peak}))
+          PY
+          printf 'known fictional unused file\n' > "$ws/controls/sentinel"
+          # Distinct fresh containers with identical paths and no writable state in common.
+          for build in a b; do
+            mkdir "$ws/$build"
+            docker run --rm --network none --ipc private --cap-drop ALL --security-opt no-new-privileges \
+              --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m \
+              --user "$(id -u):$(id -g)" \
+              --mount "type=bind,source=$ws/deps,target=/deps,readonly" \
+              --mount "type=bind,source=$ws/$build,target=/work" \
+              "$image" bash /deps/build.sh
+          done
+          diff -u "$ws/a/runtime-manifest.txt" "$ws/b/runtime-manifest.txt"
+          echo 'Independent runtime package files match byte for byte:'
+          sha256sum "$ws/a/runtime-manifest.txt"
+          model_base=https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/01d3c3cd65ac9dc6bd0d702ed913366e7931097b
+          fetch 828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35 "$model_base/onnx/model.onnx" "$ws/fixtures/model.onnx"
+          fetch d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66 "$model_base/tokenizer.json" "$ws/fixtures/tokenizer.json"
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --mount "type=bind,source=$ws/controls,target=/control,readonly" "$image" test -r /control/sentinel
+          docker run --rm --network none --ipc private --cap-drop ALL --security-opt no-new-privileges \
+            --read-only --memory 768m --memory-swap 768m --cpus 2 --pids-limit 32 \
+            --user 65534:65534 --tmpfs /tmp:rw,nosuid,nodev,size=32m \
+            -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/app:/python -e HOME=/tmp \
+            -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e TOKENIZERS_PARALLELISM=false \
+            --mount "type=bind,source=$ws/fixtures,target=/fixtures,readonly" \
+            --mount "type=bind,source=$ws/a/output/onnxruntime,target=/app/onnxruntime,readonly" \
+            --mount "type=bind,source=$ws/a/py,target=/python,readonly" \
+            "$image" bash -euc '
+              test "$(ls -1 /sys/class/net)" = lo
+              test "$(cat /sys/fs/cgroup/memory.max)" = 805306368
+              test "$(cat /sys/fs/cgroup/memory.swap.max)" = 0
+              test ! -e /control/sentinel
+              test ! -S /var/run/docker.sock
+              timeout --kill-after=2 12 python /fixtures/test.py
+            '
