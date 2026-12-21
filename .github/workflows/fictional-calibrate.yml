@@ -10,6 +10,7 @@ jobs:
     timeout-minutes: 345
     steps:
       - name: Verify pinned runtime builds and rank fictional examples
+        id: run
         shell: bash
         run: |
           set -euo pipefail
@@ -176,6 +177,7 @@ jobs:
           test "$(du -sm "$ws/a/output/onnxruntime" | cut -f1)" -le 512
           cp "$ws/a/runtime-manifest.txt" "$ws/runtime-stage/manifest-a.txt"
           cp "$ws/b/runtime-manifest.txt" "$ws/runtime-stage/manifest-b.txt"
+          cp "$ws/deps/build.sh" "$ws/runtime-stage/build.sh"
           git -C "$ws/source" show "$rev:LICENSE" > "$ws/runtime-stage/LICENSE"
           git -C "$ws/source" show "$rev:ThirdPartyNotices.txt" > "$ws/runtime-stage/ThirdPartyNotices.txt"
           test -s "$ws/runtime-stage/LICENSE"; test -s "$ws/runtime-stage/ThirdPartyNotices.txt"
@@ -183,6 +185,7 @@ jobs:
           (cd "$ws/deps"; find debs mirror wheels -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) > "$ws/runtime-stage/build-inputs.sha256"
           tar -czf "$artifacts/runtime.tgz" -C "$ws/a/output" onnxruntime -C "$ws/runtime-stage" manifest-a.txt manifest-b.txt build.sh LICENSE ThirdPartyNotices.txt provenance.txt build-inputs.sha256
           (cd "$artifacts"; sha256sum runtime.tgz > runtime.tgz.sha256; sha256sum -c runtime.tgz.sha256)
+          printf "runtime_ready=yes\n" >> "$GITHUB_OUTPUT"
           
           model_base=https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/01d3c3cd65ac9dc6bd0d702ed913366e7931097b
           fetch 828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35 "$model_base/onnx/model.onnx" "$ws/fixtures/model.onnx"
@@ -210,7 +213,7 @@ jobs:
           printf 'DEVELOPMENT_RECEIPT '
           cat "$artifacts/development.json"
       - name: Save verified CPU runtime only
-        if: success()
+        if: always() && steps.run.outputs.runtime_ready == 'yes'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: verified-linux-amd64-runtime
