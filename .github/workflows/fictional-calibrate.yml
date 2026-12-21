@@ -1,0 +1,229 @@
+name: Fictional offline score calibration
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/fictional-calibrate.yml']
+permissions: {}
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    steps:
+      - name: Verify pinned runtime builds and rank fictional examples
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=docker.io/library/python@sha256:389e902ef17f72e4f0675962b09a07e584f26fab3d15f927926cade9dfcfa6c4
+          docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = 'sha256:19cb58cb84890aba5904110d918126bfed5be047d20a0ac3e2d4f1daf96bd6d2'
+          ws=$(mktemp -d)
+          trap 'chmod -R u+rwX "$ws"; rm -rf -- "$ws"' EXIT
+          chmod 755 "$ws"
+          mkdir -p "$ws"/{deps/debs,deps/mirror,deps/wheels,fixtures,controls}
+          fetch() {
+            local sha=$1 url=$2 dest=$3
+            mkdir -p "$(dirname "$dest")"
+            curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 --max-filesize 190000000 -o "$dest" "$url"
+            printf '%s  %s\n' "$sha" "$dest" | sha256sum -c --status
+            chmod 444 "$dest"
+          }
+          while read -r hash path; do
+            fetch "$hash" "https://deb.debian.org/debian/$path" "$ws/deps/debs/$(basename "$path")"
+          done <<'DEB_PINS'
+          dee2fc94973325240604ffbca677a3f16b462fb6520946bd81be1ecbac770a02 pool/main/c/cmake/cmake_3.31.6-2_amd64.deb
+          d9060145be892f43cd1888024114ceab019c81479d4b0a3383fe14cebe2295cb pool/main/c/cmake/cmake-data_3.31.6-2_all.deb
+          bc172ce9270bd6fcd6d5335a83ff9d3c7ba0d13ec624cfdfa1b5aa06901dc453 pool/main/n/ninja-build/ninja-build_1.12.1-1_amd64.deb
+          9bf56d7d8ce3e7680a0dd8e3cfe8acdf50e0aa3b98b0a907cf744a4d1711af72 pool/main/r/rhash/librhash1_1.4.5-1_amd64.deb
+          5fec8035002e0c745b64d1c5b3e1dc42790d1a77574315b976cf3e4aab9ddc0a pool/main/libu/libuv1/libuv1t64_1.50.0-2_amd64.deb
+          12e06195a899e8db371803ed70111fc7302573d3ed84e967d3d48ef2d543ace8 pool/main/liba/libarchive/libarchive13t64_3.7.4-4+deb13u1_amd64.deb
+          fd0b75839fe7b1a08df49e4203b1fb042df4f7d982db8d91c1fd7bdbcd4b1460 pool/main/libj/libjsoncpp/libjsoncpp26_1.9.6-3_amd64.deb
+          DEB_PINS
+          while read -r hash url; do
+            fetch "$hash" "$url" "$ws/deps/mirror/$(printf '%s' "$url" | cut -c9-)"
+          done <<'SRC_PINS'
+          b2bdcf6682d8cb53df365bcc5d6c318a22e55821d9978a10fdb61404c026daff https://github.com/abseil/abseil-cpp/archive/refs/tags/20250814.0.zip
+          f4300b96f7a304d4ef9bf6e0fa3ded72159f7f2d0f605bdde3e030a0dba7cf9f https://github.com/HowardHinnant/date/archive/refs/tags/v3.0.1.zip
+          a4539950e437dbd65945d15ccf73308bce459359f0a18b154e2a89964a9ba557 https://github.com/dmlc/dlpack/archive/84d107bf416c6bab9ae68ad285876600d230490d.zip
+          851549d5c28971ba2ed322e764f3c05929235d37187caa252f0019e9755c6b89 https://github.com/eigen-mirror/eigen/archive/bc3b39870ecb690a623a3f49149a358b95c5781d/eigen-bc3b39870ecb690a623a3f49149a358b95c5781d.zip
+          57bd580c0772fd1a726c34ab8bf05325293bc5f9c165060a898afa1feeeb95e1 https://github.com/google/flatbuffers/archive/refs/tags/v23.5.26.zip
+          04022b05d806eb5ff73023c280b68697d12b93e1b7267a0b22a1a39ec7578069 https://github.com/nlohmann/json/archive/refs/tags/v3.11.3.zip
+          c9291d95f5f6e5c561990d06a589b01d89e553d0f366f0ce723dd1788e7a6076 https://github.com/microsoft/GSL/archive/refs/tags/v4.2.1.zip
+          81431bdc44c439a324e02c07ed067f8f556419fd86f2d8b486ff568df6aac899 https://github.com/boostorg/mp11/archive/refs/tags/boost-1.82.0.zip
+          8e1d61e61314c15fcb5a0b2ee512e7113428a47b4e7f0e525e22e9300981f938 https://github.com/onnx/onnx/archive/refs/tags/v1.23.2.zip
+          16498d7dc7967e9b100632138babd4b86b61592beeccdd556f67539d9c231355 https://github.com/protocolbuffers/protobuf/releases/download/v33.6/protobuf-33.6.tar.gz
+          e3754d16ea536bdc968ce1464fa822e198a1217881d31bd9bf3d287fed2bbf4c https://github.com/pybind/pybind11/archive/refs/tags/v3.0.2.zip
+          b93044263ee072e9be3577bda52f48d5a4dd9fcb80091529471c8d2bfe59219d https://github.com/pytorch/cpuinfo/archive/66ee79c038d70dad9f08705b2c9b3e58f6d8f512.zip
+          a835fe55fbdcd8e80f38584ab22d0840662c67f2feb36bd679402da9641dc71e https://github.com/google/re2/archive/refs/tags/2024-07-02.zip
+          3ffbd9a2fdff45da77da3e7269e9aa512ea43bed5c38ce8fd8f3d1068a032c3f https://github.com/dcleblanc/SafeInt/archive/refs/tags/3.0.28.zip
+          SRC_PINS
+          while read -r hash url; do
+            fetch "$hash" "$url" "$ws/deps/wheels/$(basename "$url")"
+          done <<'WHEEL_PINS'
+          0d8163f43acde9a73c2a33605353a4f1bc4798745a8b1d73183b28e5b435ae28 https://files.pythonhosted.org/packages/b6/23/2a1b231b8ff672b4c450dac27164a8b2ca7d9b7144f9c02d2396518352eb/numpy-2.3.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+          376851d22bcf9d650a5c3090bb83e6cf9e895fbf0595369fa4cd43c1f69b5f87 https://files.pythonhosted.org/packages/3a/40/6706b82693715581457c6d5423eaa7faae576bb0526c5738a57085eb4449/tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+          WHEEL_PINS
+          # The wheel digests above identify independently verified publisher-attested bytes.
+          git init -q "$ws/source"
+          rev=fab30a46491a40f5e4c968b80e8a59acbbb91b53
+          git -C "$ws/source" -c fetch.fsckObjects=true fetch --depth=1 --no-recurse-submodules https://github.com/microsoft/onnxruntime.git "$rev"
+          test "$(git -C "$ws/source" rev-parse FETCH_HEAD)" = "$rev"
+          test "$(git -C "$ws/source" rev-parse 'FETCH_HEAD^{tree}')" = 65dbd7f0d881551343749845cb03b616f666e228
+          git -C "$ws/source" archive "$rev" > "$ws/deps/source.tar"
+          chmod 444 "$ws/deps/source.tar"
+          cat > "$ws/deps/build.sh" <<'BUILD'
+          set -euo pipefail
+          test "$(ls -1 /sys/class/net)" = lo
+          export LC_ALL=C TZ=UTC PYTHONHASHSEED=0 SOURCE_DATE_EPOCH=1794550331
+          export HOME=/work/home
+          mkdir -p /work/{tools,src,home,py}
+          for deb in /deps/debs/*.deb; do dpkg-deb -x "$deb" /work/tools; done
+          export PATH=/work/tools/usr/bin:$PATH
+          export LD_LIBRARY_PATH=/work/tools/usr/lib/x86_64-linux-gnu
+          python -m pip --isolated --disable-pip-version-check install --no-index --no-deps --no-compile --target /work/py /deps/wheels/*.whl
+          export PYTHONPATH=/work/py
+          export PYTHONDONTWRITEBYTECODE=1
+          tar -xf /deps/source.tar -C /work/src
+          cmake -S /work/src/cmake -B /work/output -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE=/usr/local/bin/python \
+            -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF -DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=OFF \
+            -DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER \
+            -Donnxruntime_CMAKE_DEPS_MIRROR_DIR=/deps/mirror \
+            -Donnxruntime_ENABLE_PYTHON=ON -Donnxruntime_ENABLE_DLPACK=ON \
+            -Donnxruntime_MINIMAL_BUILD=OFF -Donnxruntime_BUILD_UNIT_TESTS=OFF \
+            -Donnxruntime_BUILD_BENCHMARKS=OFF -Donnxruntime_USE_TELEMETRY=OFF \
+            -Donnxruntime_USE_VCPKG=OFF -Donnxruntime_ENABLE_TRAINING=OFF
+          cmake --build /work/output --target onnxruntime_pybind11_state --parallel 4
+          cd /work/output
+          test -f onnxruntime/__init__.py
+          compgen -G 'onnxruntime/capi/onnxruntime_pybind11_state*.so' >/dev/null
+          find onnxruntime -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum > /work/runtime-manifest.txt
+          test -s /work/runtime-manifest.txt
+          BUILD
+          cat > "$ws/fixtures/development.json" <<'FICTION'
+          {"documents":[{"id":"D19358","text":"Ticket HF-72 covers the handrail repair beside the west door."},{"id":"D46038","text":"Sample badge RN-36 grants afternoon access to the sewing room."},{"id":"D86295","text":"The theater's green room does not have a costume repair kit."},{"id":"D87905","text":"Packing ledger code VQ-481 denotes the second shipment of studio clay."},{"id":"D12272","text":"The water garden overflow inspection was on May 6, not May 16."},{"id":"D79709","text":"A blue locker holds binocular straps but never spare lenses."},{"id":"D48266","text":"The library annex offers free recording booths to cardholders on Tuesdays."},{"id":"D36259","text":"The sewing room can be booked for two hours during weekday afternoons."},{"id":"D77424","text":"The kiln controller manual lists firing presets for stoneware only."},{"id":"D59690","text":"The depot checks the spare lift battery at dawn on alternate Thursdays."},{"id":"D85761","text":"The greenhouse timetable says the misting controller is switched off in January."},{"id":"D65773","text":"Returned costumes air out on wheeled rails before they are folded."},{"id":"D67968","text":"Instrument crate ZP-902 contains the brass tuning forks."},{"id":"D12859","text":"Members borrow field binoculars by trading a numbered token at the hatch."},{"id":"D91475","text":"The water garden's overflow valve drains into the north catch basin."},{"id":"D89116","text":"A damaged seed jar is isolated on the orange tray beside the potting bench."},{"id":"D74606","text":"The roof hatch repair under ticket HF-73 is still pending."},{"id":"D19770","text":"The kiln controller holds the previous program after an electrical interruption."},{"id":"D30146","text":"The mosaic crew protects unset grout with a stretched cotton sheet."},{"id":"D87344","text":"The public library annex stores three microphone stands in booth C."}],"queries":[{"id":"Q89752","text":"How do we dry stage outfits when they come back?"},{"id":"Q50848","text":"Which blue locker holds the spare binocular lenses?"},{"id":"Q75740","text":"Where does surplus pond water end up?"},{"id":"Q46137","text":"When may members use a room to record audio at no charge?"},{"id":"Q11026","text":"What happens to the firing settings if the power cuts out?"},{"id":"Q83255","text":"VQ-481"},{"id":"Q76901","text":"What is included in the costume repair kit in the green room?"},{"id":"Q48027","text":"Who approves after-hours use of booth C?"},{"id":"Q12217","text":"When do we inspect the backup power for the hoist?"},{"id":"Q42164","text":"What did the May 16 overflow inspection find?"},{"id":"Q73297","text":"How can a member check out equipment for watching birds?"},{"id":"Q22841","text":"Which preset does the kiln manual recommend for porcelain?"},{"id":"Q88826","text":"What is the evening booking limit for the sewing room?"},{"id":"Q56217","text":"Where should we quarantine a cracked container of seeds?"},{"id":"Q58685","text":"How much did the completed roof hatch repair cost?"},{"id":"Q75007","text":"At what time does the greenhouse misting controller start each day in January?"},{"id":"Q23777","text":"What keeps dust off the tile joints while they cure?"},{"id":"Q43367","text":"RN-36"},{"id":"Q88704","text":"ZP-902"},{"id":"Q51501","text":"HF-72"}]}
+          FICTION
+          cat > "$ws/fixtures/evaluation.json" <<'FICTION'
+          {"documents":[{"id":"D95448","text":"Map archive appointments start at 10 a.m. on weekdays only."},{"id":"D85378","text":"Radio locker code CJ-804 identifies the cabinet with spare headphones."},{"id":"D87141","text":"The bakery rejects a delivery if its butter crates are warm on arrival."},{"id":"D82599","text":"The puppet museum swaps display figures every six weeks to limit fading."},{"id":"D41586","text":"The rowing club's damaged trailer is identified as TR-618."},{"id":"D85462","text":"At the rowing club, overturned shells dry on padded trestles beside the boathouse."},{"id":"D70756","text":"The recycling centre weighs each e-bike battery separately before adding it to the outgoing pallet."},{"id":"D67178","text":"The dome shutters passed inspection under record GX-941."},{"id":"D56208","text":"The radio station stores a list of hosts but no personal phone numbers."},{"id":"D37262","text":"Visitors who arrive after the observatory gate shuts enter through a keypad beside the dome."},{"id":"D73008","text":"The bakery accepts room-temperature flour, but keeps butter deliveries cold."},{"id":"D79155","text":"The observatory loans red flashlights at the dome; it does not lend binoculars."},{"id":"D74765","text":"The map archive places a clear polyester cover over torn charts before digitizing them."},{"id":"D62136","text":"Invoice BK-553 covers the bakery's September flour delivery."},{"id":"D60460","text":"The town orchestra stores spare violin bows in the velvet-lined drawer beneath the podium."},{"id":"D23444","text":"The community radio desk keeps a paper log when the scheduling server cannot be reached."}],"queries":[{"id":"Q13614","text":"What is the phone number of the evening radio host?"},{"id":"Q36110","text":"What should the bakers do when the shipment of butter hasn't stayed cold?"},{"id":"Q92798","text":"How should broadcasters track programs when the online schedule goes down?"},{"id":"Q92894","text":"Where do we leave wet racing boats to drip dry?"},{"id":"Q46892","text":"CJ-804"},{"id":"Q51903","text":"How are discarded electric bicycle power packs measured before shipment?"},{"id":"Q95092","text":"GX-941"},{"id":"Q74900","text":"BK-553"},{"id":"Q65329","text":"TR-618"},{"id":"Q58168","text":"What is the maximum permitted temperature for incoming bakery butter?"},{"id":"Q96563","text":"What time do Saturday archive appointments begin?"},{"id":"Q11619","text":"Where do visitors sign out observatory binoculars?"},{"id":"Q73781","text":"How are ripped maps protected when scanned?"},{"id":"Q64316","text":"How often are the characters in the exhibit rotated to protect their colors?"},{"id":"Q68842","text":"Where can a string player get a replacement stick?"},{"id":"Q86060","text":"How can late guests get in to see the telescope?"}]}
+          FICTION
+          cat > "$ws/fixtures/test.py" <<'PYTHON'
+          import json, hashlib, pathlib, sys, time
+          start = time.monotonic()
+          import numpy as np
+          import onnxruntime as ort
+          from tokenizers import Tokenizer
+          root = pathlib.Path('/fixtures')
+          name=sys.argv[1]
+          assert name in ('development','evaluation')
+          panel=(root/(name+'.json')).read_bytes()
+          digest=hashlib.sha256(panel).hexdigest()
+          assert digest=={'development': '2ba8529a61163ab5b02a9e06b8ec4b8fa94869950cd3081de66a4c4d73881fb8', 'evaluation': 'b0ef9252673055fd24f70fc827bba7fd2190ffb9ca3aabc188f0c87d20914fea'}[name]
+          cases = json.loads(panel)
+          opts = ort.SessionOptions()
+          opts.intra_op_num_threads = 2
+          opts.inter_op_num_threads = 1
+          opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+          tokenizer = Tokenizer.from_file(str(root/'tokenizer.json'))
+          session = ort.InferenceSession(str(root/'model.onnx'),sess_options=opts,providers=['CPUExecutionProvider'])
+          assert session.get_providers()==['CPUExecutionProvider']
+          assert time.monotonic()-start<=10
+          prefix = 'Represent this sentence for searching relevant passages: '
+          def encode(text, cap):
+              tokens = tokenizer.encode(text)
+              assert 1<=len(tokens.ids)<=cap
+              fields={n:np.array([v],dtype=np.int64) for n,v in {'input_ids':tokens.ids,'attention_mask':tokens.attention_mask,'token_type_ids':tokens.type_ids}.items()}
+              result = session.run(None,{i.name:fields[i.name] for i in session.get_inputs()})[0]
+              assert result.shape==(1,len(tokens.ids),384) and np.isfinite(result).all()
+              v = result[0,0]
+              norm = np.linalg.norm(v)
+              assert np.isfinite(norm) and norm>0
+              return v/norm
+          corpus=cases['documents']
+          ts=time.monotonic()
+          matrix=np.stack([encode(d['text'],256) for d in corpus])
+          index_s=time.monotonic()-ts
+          assert index_s <= 30 and len(corpus)==(20 if name=='development' else 16)
+          rows=[]
+          for q in cases['queries']:
+              ts=time.monotonic()
+              scores=matrix @ encode(prefix+q['text'],64)
+              indices=sorted(range(len(corpus)),key=lambda i:(-float(scores[i]),corpus[i]['id']))
+              rows.append([q['id'],[[corpus[i]['id'],float(scores[i])] for i in indices]])
+              assert time.monotonic()-ts<=2
+          peak=int(pathlib.Path('/sys/fs/cgroup/memory.peak').read_text())
+          assert peak<=805306368 and len(rows)==len(corpus)
+          print(json.dumps({'sha256':digest,'panel':name,'index_s':index_s,'peak_bytes':peak,'ranked_ids':rows},separators=(',',':')))
+          PYTHON
+          printf 'known fictional unused file\n' > "$ws/controls/sentinel"
+          # Distinct fresh containers with identical paths and no writable state in common.
+          for build in a b; do
+            mkdir "$ws/$build"
+            docker run --rm --network none --ipc private --cap-drop ALL --security-opt no-new-privileges \
+              --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m \
+              --user "$(id -u):$(id -g)" \
+              --mount "type=bind,source=$ws/deps,target=/deps,readonly" \
+              --mount "type=bind,source=$ws/$build,target=/work" \
+              "$image" bash /deps/build.sh
+          done
+          diff -u "$ws/a/runtime-manifest.txt" "$ws/b/runtime-manifest.txt"
+          echo 'Independent runtime package files match byte for byte:'
+          sha256sum "$ws/a/runtime-manifest.txt"
+          
+          artifacts="$RUNNER_TEMP/verified-fiction-rank"
+          mkdir -m 700 "$artifacts" "$ws/runtime-stage"
+          test -z "$(find "$ws/a/output/onnxruntime" ! -type d ! -type f -print -quit)"
+          test -z "$(find "$ws/a/output/onnxruntime" -type f ! -name '*.py' ! -name '*.so' ! -name '*.so.*' ! -name '*.txt' ! -name '*.md' ! -name '*.json' ! -name '*.onnx' ! -name '*.ort' ! -name '*.npz' ! -name '*.pb' ! -name '*.proto' ! -name '*.pyi' ! -name 'py.typed' ! -name 'LICENSE*' ! -name 'NOTICE*' -print -quit)"
+          (cd "$ws/a/output"; sha256sum -c --quiet "$ws/a/runtime-manifest.txt")
+          test "$(du -sm "$ws/a/output/onnxruntime" | cut -f1)" -le 512
+          cp "$ws/a/runtime-manifest.txt" "$ws/runtime-stage/manifest-a.txt"
+          cp "$ws/b/runtime-manifest.txt" "$ws/runtime-stage/manifest-b.txt"
+          git -C "$ws/source" show "$rev:LICENSE" > "$ws/runtime-stage/LICENSE"
+          git -C "$ws/source" show "$rev:ThirdPartyNotices.txt" > "$ws/runtime-stage/ThirdPartyNotices.txt"
+          test -s "$ws/runtime-stage/LICENSE"; test -s "$ws/runtime-stage/ThirdPartyNotices.txt"
+          printf 'source=%s\nimage=%s\nplatform=linux/amd64\nworkflow_commit=%s\n' "$rev" "$image" "$GITHUB_SHA" > "$ws/runtime-stage/provenance.txt"
+          (cd "$ws/deps"; find debs mirror wheels -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) > "$ws/runtime-stage/build-inputs.sha256"
+          tar -czf "$artifacts/runtime.tgz" -C "$ws/a/output" onnxruntime -C "$ws/runtime-stage" manifest-a.txt manifest-b.txt build.sh LICENSE ThirdPartyNotices.txt provenance.txt build-inputs.sha256
+          (cd "$artifacts"; sha256sum runtime.tgz > runtime.tgz.sha256; sha256sum -c runtime.tgz.sha256)
+          
+          model_base=https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/01d3c3cd65ac9dc6bd0d702ed913366e7931097b
+          fetch 828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35 "$model_base/onnx/model.onnx" "$ws/fixtures/model.onnx"
+          fetch d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66 "$model_base/tokenizer.json" "$ws/fixtures/tokenizer.json"
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --mount "type=bind,source=$ws/controls,target=/control,readonly" "$image" test -r /control/sentinel
+          for panel in development evaluation; do
+          docker run --rm --network none --ipc private --cap-drop ALL --security-opt no-new-privileges \
+            --read-only --memory 768m --memory-swap 768m --cpus 2 --pids-limit 32 \
+            --user 65534:65534 --tmpfs /tmp:rw,nosuid,nodev,size=32m \
+            -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/app:/python -e HOME=/tmp \
+            -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e TOKENIZERS_PARALLELISM=false \
+            --mount "type=bind,source=$ws/fixtures,target=/fixtures,readonly" \
+            --mount "type=bind,source=$ws/a/output/onnxruntime,target=/app/onnxruntime,readonly" \
+            --mount "type=bind,source=$ws/a/py,target=/python,readonly" \
+            "$image" bash -euc '
+              test "$(ls -1 /sys/class/net)" = lo
+              test "$(cat /sys/fs/cgroup/memory.max)" = 805306368
+              test "$(cat /sys/fs/cgroup/memory.swap.max)" = 0
+              test ! -e /control/sentinel
+              test ! -S /var/run/docker.sock
+              timeout --kill-after=2 75 python /fixtures/test.py "$1"
+          ' -- "$panel" > "$artifacts/$panel.json"
+          done
+          printf 'DEVELOPMENT_RECEIPT '
+          cat "$artifacts/development.json"
+      - name: Save verified CPU runtime only
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-linux-amd64-runtime
+          path: |
+            ${{ runner.temp }}/verified-fiction-rank/runtime.tgz
+            ${{ runner.temp }}/verified-fiction-rank/runtime.tgz.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      - name: Save sealed evaluation scores separately
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sealed-fictional-evaluation
+          path: ${{ runner.temp }}/verified-fiction-rank/evaluation.json
+          if-no-files-found: error
+          retention-days: 7
